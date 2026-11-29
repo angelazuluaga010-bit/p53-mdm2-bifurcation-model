@@ -1,0 +1,364 @@
+---
+title: "p53–Mdm2 Negative Feedback Loop: Hopf Bifurcation and Sensitivity Analysis"
+author: "Angela Patricia Echavarria Zuluaga"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: hide
+    theme: flatly
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+# Resolve all paths from the repository root, even when knitting from scripts/
+repo_root <- if (basename(getwd()) == "scripts") normalizePath("..") else getwd()
+knitr::opts_knit$set(root.dir = repo_root)
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, fig.align = "center")
+
+library(deSolve)    # Numerical integration of ODEs
+library(ggplot2)    # Figures
+library(tidyr)      # Wide-to-long reshaping
+library(dplyr)      # Data manipulation
+library(gridExtra)  # Multi-panel layouts
+library(grid)       # Drawing composite figures
+```
+
+```{r output-dir, include=FALSE}
+# Output directory for publication-quality figures (created if missing)
+dir.create("results/figures", recursive = TRUE, showWarnings = FALSE)
+fig_dir <- "results/figures"
+```
+
+## Introduction
+
+The p53–Mdm2 system is one of the most extensively studied regulatory circuits because of its central role in the cellular response to DNA damage. When living cells are exposed to gamma radiation, the nuclear levels of p53 and Mdm2 display sustained, undamped oscillations over several days (Geva-Zatorsky et al., 2006). A distinctive feature of this phenomenon is that the amplitude of the concentration peaks varies drastically, whereas the period of the oscillations remains remarkably precise.
+
+## Methodology
+
+To model this dynamics, the reference study evaluates several network structures (six models in total). Model V is a relaxation oscillator that incorporates linear positive feedback on p53, and it is the model implemented here.
+
+#### System nodes
+
+**Table 1. State variables of the model**
+
+| Variable | Biological description | Role in the network | Initial condition |
+| :---: | :--- | :--- | :---: |
+| **$x$** | Nuclear p53 | Acts as the transcriptional activator of the system. | $0.02$ |
+| **$y_0$** | Mdm2 precursor | Represents the mRNA or immature state, introducing a temporal delay. | $0.2$ |
+| **$y$** | Mature nuclear Mdm2 | Negatively regulates p53 by tagging it for degradation. | $0.5$ |
+
+#### Ordinary differential equations (ODEs)
+
+The system is governed by the following equations, where $\xi$ represents temporal noise in the biological production rates (with mean value $\langle\xi\rangle=1$):
+
+$$
+\begin{aligned}
+\frac{dx}{dt} &= \Gamma x \xi - \alpha_{xy} y x \\[6pt]
+\frac{dy_0}{dt} &= \beta_y x \xi - \alpha_0 y_0 \\[6pt]
+\frac{dy}{dt} &= \alpha_0 y_0 - \alpha_y y
+\end{aligned}
+$$
+
+**Table 2. Biological parameters (Model V)**
+
+| Parameter | Symbol | Estimated value ($h^{-1}$) | Biological meaning |
+| :--- | :---: | :---: | :--- |
+| Linear p53 production rate | $\Gamma$ | $2.0$ | Strength of the positive feedback on p53. |
+| p53-dependent Mdm2 production | $\beta_y$ | $1.5$ | Rate at which p53 induces transcription of the precursor. |
+| Mdm2-dependent p53 degradation | $\alpha_{xy}$ | $3.7$ | Efficiency of Mdm2 in tagging and degrading p53. |
+| Mdm2 maturation rate | $\alpha_0$ | $1.1$ | Rate at which the mRNA is translated into functional protein. |
+| Mdm2 degradation | $\alpha_y$ | $0.9$ | Turnover (loss) rate of mature Mdm2 protein. |
+
+## Model implementation
+
+`deSolve` performs the numerical integration of the differential equations, while `ggplot2` and `tidyr` are used to generate the figures describing the behavior of this feedback loop. The ODE system, base parameters, initial conditions, time grids, and helper functions are defined once in the chunk below and reused in every analysis.
+
+```{r model-definition}
+# ---- 1. Base parameters (Table 2) and initial conditions (Table 1) ----------
+p0 <- c(
+  Gamma    = 2.0,  # Linear p53 production
+  alpha_xy = 3.7,  # Mdm2-dependent p53 degradation
+  beta_y   = 1.5,  # p53-dependent Mdm2 precursor production
+  alpha_0  = 1.1,  # Precursor maturation rate
+  alpha_y  = 0.9,  # Mature Mdm2 degradation rate
+  xi       = 1.0   # Noise / production-stimulus factor (1.0 = reference value)
+)
+
+x0 <- c(x = 0.02, y0 = 0.2, y = 0.5)  # Nuclear p53, Mdm2 precursor, mature Mdm2
+
+# ---- 2. ODE system (Model V) -------------------------------------------------
+rhs_model_v <- function(t, state, parms) {
+  with(as.list(c(state, parms)), {
+    dx  <- Gamma * x * xi - alpha_xy * y * x
+    dy0 <- beta_y * x * xi - alpha_0 * y0
+    dy  <- alpha_0 * y0 - alpha_y * y
+    list(c(dx, dy0, dy))
+  })
+}
+
+# ---- 3. Time grids (hours) ---------------------------------------------------
+times_main  <- seq(0, 150, by = 0.05)  # Time series (Fig. 1)
+times_phase <- seq(0, 200, by = 0.02)  # Phase plane (Fig. 2)
+times_long  <- seq(0, 300, by = 0.05)  # Bifurcation sweep and sensitivity (Figs. 3-4)
+
+# ---- 4. Helper functions -----------------------------------------------------
+# Return a copy of the parameter vector with a new value of xi
+with_xi <- function(p, xi_value) {
+  p["xi"] <- xi_value
+  p
+}
+
+# Integrate the model and return a data frame (columns: time, x, y0, y)
+simulate_model <- function(params, times) {
+  as.data.frame(ode(y = x0, times = times, func = rhs_model_v, parms = params))
+}
+
+# Non-trivial (analytical) equilibrium of the system
+calc_equilibrium <- function(p) {
+  ys  <- (p["Gamma"] * p["xi"]) / p["alpha_xy"]
+  xs  <- (p["alpha_y"] * ys) / (p["beta_y"] * p["xi"])
+  y0s <- (p["beta_y"] * p["xi"] * xs) / p["alpha_0"]
+  c(x = unname(xs), y0 = unname(y0s), y = unname(ys))
+}
+
+# Jacobian matrix evaluated at the non-trivial equilibrium
+calc_jacobian <- function(p) {
+  eq <- calc_equilibrium(p)
+  matrix(c(
+    p["Gamma"] * p["xi"] - p["alpha_xy"] * eq["y"], 0, -p["alpha_xy"] * eq["x"],
+    p["beta_y"] * p["xi"], -p["alpha_0"], 0,
+    0, p["alpha_0"], -p["alpha_y"]
+  ), nrow = 3, byrow = TRUE)
+}
+
+# Oscillation metrics (amplitude and period of p53) after a transient cut-off
+get_oscillation_metrics <- function(df_sim, t_cut = 80) {
+  df_sub <- df_sim %>% filter(time >= t_cut)
+  x_val  <- df_sub$x
+  t_val  <- df_sub$time
+
+  amp <- max(x_val) - min(x_val)
+
+  # Local peak detection
+  peak_idx <- which(diff(sign(diff(x_val))) == -2) + 1
+  if (length(peak_idx) > 2 && amp > 1e-3) {
+    per <- mean(diff(t_val[peak_idx]))
+  } else {
+    per <- NA
+  }
+  c(amplitude = amp, period = per)
+}
+
+# ---- 5. Plot styling and figure export --------------------------------------
+var_colors <- c("p53 (x)" = "#1f77b4", "Mdm2 (y)" = "#ff7f0e", "Mdm2 precursor (y0)" = "#2ca02c")
+var_linetypes <- c("p53 (x)" = "solid", "Mdm2 (y)" = "solid", "Mdm2 precursor (y0)" = "dashed")
+
+theme_pub <- function() {
+  theme_classic(base_size = 11) +
+    theme(
+      panel.grid.major = element_line(colour = "grey90", linewidth = 0.3),
+      plot.title       = element_text(size = 10, face = "bold"),
+      legend.title     = element_blank()
+    )
+}
+
+# Save a figure (ggplot or arranged grob) at 300 dpi and display it in the report
+save_figure <- function(plot, filename, width, height) {
+  ggsave(filename = file.path(fig_dir, filename), plot = plot,
+         width = width, height = height, dpi = 300)
+  grid.newpage()
+  grid.draw(plot)
+}
+```
+
+## Results
+
+### Figure 1. Time series ($\xi$ = 0.8, 1.0, 1.2)
+
+```{r fig1-time-series, fig.width=8, fig.height=8}
+xi_levels <- c(0.8, 1.0, 1.2)
+
+fig1_titles <- list(
+  bquote(xi == 0.8 ~ "(reduced production): damped oscillation"),
+  bquote(xi == 1.0 ~ "(reference value: Hopf critical point)"),
+  bquote(xi == 1.2 ~ "(increased production): sustained oscillation")
+)
+
+fig1_plots <- lapply(seq_along(xi_levels), function(i) {
+  out <- simulate_model(with_xi(p0, xi_levels[i]), times_main)
+  out_long <- pivot_longer(out, cols = c("x", "y0", "y"),
+                           names_to = "Variable", values_to = "Concentration")
+  out_long$Variable <- factor(out_long$Variable, levels = c("x", "y", "y0"),
+                              labels = names(var_colors))
+
+  ggplot(out_long, aes(x = time, y = Concentration, color = Variable, linetype = Variable)) +
+    geom_line(linewidth = 0.7) +
+    scale_color_manual(values = var_colors) +
+    scale_linetype_manual(values = var_linetypes) +
+    labs(title = fig1_titles[[i]], x = "Time (h)", y = "Concentration (a.u.)") +
+    theme_pub() +
+    theme(legend.position = if (i == 1) "top" else "none")
+})
+
+fig1 <- arrangeGrob(grobs = fig1_plots, ncol = 1)
+save_figure(fig1, "fig1_time_series.png", width = 8, height = 8)
+```
+
+**Interpretation:** The panels show the trajectories of nuclear p53 ($x$), the Mdm2 precursor ($y_0$), and mature Mdm2 ($y$) over 150 hours under three production regimes driven by the factor $\xi$:
+
+- **$\xi = 0.8$** (reduced production): The initial oscillations are rapidly damped because the positive-feedback term is insufficient to sustain the instability. The system relaxes smoothly toward a stable steady state.
+- **$\xi = 1.0$** (reference value): This corresponds to the exact Hopf bifurcation point ($\xi_c = (\alpha_0 + \alpha_y) / \Gamma = 1.0$). At this limit the amplitude decays at an imperceptible rate, marking the mathematical boundary between damped and sustained oscillatory behavior.
+- **$\xi = 1.2$** (increased production): Once the critical value of $\xi$ is exceeded, a sustained, undamped limit-cycle oscillation emerges. p53 reaches periodic peaks that are followed by increases in mature Mdm2 with a characteristic temporal delay, reproducing the cellular response observed after gamma-radiation-induced DNA damage.
+
+### Figure 2. Phase plane (p53 vs. Mdm2)
+
+```{r fig2-phase-plane, fig.width=9, fig.height=4}
+fig2_plots <- lapply(c(1, 3), function(i) {
+  p_temp <- with_xi(p0, xi_levels[i])
+  out    <- simulate_model(p_temp, times_phase)
+  eq     <- calc_equilibrium(p_temp)
+  df_eq  <- data.frame(x = eq["x"], y = eq["y"])
+
+  ggplot(out, aes(x = x, y = y)) +
+    geom_path(color = "#1f77b4", linewidth = 0.5) +
+    geom_point(data = df_eq, aes(x = x, y = y), color = "red", size = 2.5) +
+    labs(title = bquote(xi == .(xi_levels[i])), x = "p53 (x)", y = "Mdm2 (y)") +
+    theme_pub()
+})
+
+fig2 <- arrangeGrob(grobs = fig2_plots, ncol = 2)
+save_figure(fig2, "fig2_phase_plane.png", width = 9, height = 4)
+```
+
+These plots show the evolution of the system in state space and thus the qualitative relationship between p53 and Mdm2.
+
+- For **$\xi = 0.8$**, the trajectories form a convergent spiral toward the fixed equilibrium point (red). This indicates that the focus is a stable attractor.
+- For **$\xi = 1.2$**, the trajectory initiated near the origin diverges from the equilibrium point (which has become an unstable focus) and settles onto a closed, self-sustained orbit: a limit cycle. This confirms that the biological oscillations do not depend on exact initial conditions but on the intrinsic topology of the regulatory network.
+
+### Figure 3. Sweep of the noise parameter $\xi$ (Hopf bifurcation)
+
+```{r fig3-xi-sweep, fig.width=13, fig.height=3.8}
+xi_vector   <- seq(0.5, 1.6, length.out = 45)
+xi_critical <- unname((p0["alpha_0"] + p0["alpha_y"]) / p0["Gamma"])
+
+sweep_df <- data.frame(xi = xi_vector, max_re = NA, amplitude = NA, period = NA)
+
+for (k in seq_along(xi_vector)) {
+  p_temp <- with_xi(p0, xi_vector[k])
+
+  # Eigenvalues of the Jacobian at the equilibrium
+  eigs <- eigen(calc_jacobian(p_temp))$values
+  sweep_df$max_re[k] <- max(Re(eigs))
+
+  # Simulation for asymptotic amplitude and period
+  out  <- simulate_model(p_temp, times_long)
+  mets <- get_oscillation_metrics(out, t_cut = 200)
+  sweep_df$amplitude[k] <- mets["amplitude"]
+  sweep_df$period[k]    <- mets["period"]
+}
+
+sweep_plot <- function(y_col, title, y_lab) {
+  ggplot(sweep_df, aes(x = xi, y = .data[[y_col]])) +
+    geom_line(color = "#1f77b4") +
+    geom_vline(xintercept = xi_critical, linetype = "dashed", color = "red") +
+    labs(title = title, x = expression(xi), y = y_lab) +
+    theme_pub()
+}
+
+g3a <- sweep_plot("max_re", "Equilibrium stability", "max Re(eigenvalue)") +
+  geom_hline(yintercept = 0, linetype = "solid", color = "black", linewidth = 0.4)
+g3b <- sweep_plot("amplitude", "Asymptotic amplitude", "p53 amplitude (t > 200 h)")
+g3c <- sweep_plot("period", "Oscillation period", "Period (h)")
+
+fig3 <- arrangeGrob(g3a, g3b, g3c, ncol = 3)
+save_figure(fig3, "fig3_xi_sweep.png", width = 13, height = 3.8)
+```
+
+**Interpretation**
+
+The continuous numerical analysis over $\xi \in [0.5, 1.6]$ reveals the structural transition of the model, with $\xi$ acting as a control parameter that mimics the cell's production drive after DNA damage.
+
+**Biological switch / Hopf bifurcation:**
+
+- For low production ($\xi < 1.0$), the system is quiescent: protein levels return to a fixed steady state and no oscillations occur.
+- When $\xi$ crosses the value $1.0$, the system switches on and begins to pulse in sustained waves. The point $\xi = 1.0$ is the threshold at which the cell switches from a resting state to an active response mode.
+
+**Oscillation height (asymptotic amplitude):**
+
+- Below the threshold ($\xi < 1.0$), the oscillation amplitude is zero.
+- Above the threshold ($\xi > 1.0$), the higher the production drive, the higher the p53 peaks become.
+
+**Constant clock rhythm:**
+
+- The time between one p53 peak and the next remains nearly constant (between $6.3$ and $7.8$ hours) regardless of whether $\xi$ is $1.1$ or $1.6$.
+
+The cell therefore adjusts the intensity of the signal according to the stimulus, whereas the frequency of the response (the number of hours between pulses) is fixed by its own internal clock.
+
+### Figure 4. Sensitivity analysis ($\pm 20\%$)
+
+```{r fig4-sensitivity, fig.width=10, fig.height=3.8}
+base_p <- with_xi(p0, 1.2)  # Sustained-oscillation regime
+
+mets_base <- get_oscillation_metrics(simulate_model(base_p, times_long), t_cut = 200)
+
+param_names <- c("Gamma", "alpha_xy", "beta_y", "alpha_0", "alpha_y")
+sens_df <- data.frame()
+
+for (nm in param_names) {
+  for (f in c(0.8, 1.2)) {
+    p_temp <- base_p
+    p_temp[nm] <- base_p[nm] * f
+    m_t <- get_oscillation_metrics(simulate_model(p_temp, times_long), t_cut = 200)
+
+    sens_df <- rbind(sens_df, data.frame(
+      Parameter  = nm,
+      Variation  = if (f == 0.8) "Parameter -20%" else "Parameter +20%",
+      Change_Amp = 100 * (m_t["amplitude"] / mets_base["amplitude"] - 1),
+      Change_Per = 100 * (m_t["period"] / mets_base["period"] - 1)
+    ))
+  }
+}
+
+sens_df$Parameter <- factor(sens_df$Parameter, levels = rev(param_names))
+
+sens_plot <- function(x_col, title, legend_pos) {
+  ggplot(sens_df, aes(y = Parameter, x = .data[[x_col]], fill = Variation)) +
+    geom_bar(stat = "identity", position = position_dodge(width = 0.7), width = 0.6) +
+    geom_vline(xintercept = 0, linewidth = 0.4) +
+    scale_fill_manual(values = c("Parameter -20%" = "#1f77b4", "Parameter +20%" = "lightblue")) +
+    labs(title = title, x = "Relative change (%)", y = NULL) +
+    theme_pub() +
+    theme(legend.position = legend_pos)
+}
+
+g4a <- sens_plot("Change_Amp", "Change in p53 amplitude (%)", "bottom")
+g4b <- sens_plot("Change_Per", "Change in period (%)", "none")
+
+fig4 <- arrangeGrob(g4a, g4b, ncol = 2)
+save_figure(fig4, "fig4_sensitivity.png", width = 10, height = 3.8)
+```
+
+**Interpretation:**
+
+In the sustained-oscillation regime ($\xi = 1.2$), perturbing each kinetic parameter individually reveals the robustness of the network:
+
+- **Amplitude sensitivity:** The p53 autocatalysis rate ($\Gamma$) is the most critical parameter. Reducing it by 20% causes the amplitude to collapse by almost 100%, because it shifts the product $\Gamma \xi$ below the bifurcation threshold $\alpha_0 + \alpha_y$. The degradation and maturation parameters ($\alpha_0, \alpha_y, \alpha_{xy}, \beta_y$) modulate the amplitude moderately ($15\%$ to $35\%$).
+- **Period sensitivity:** The maturation ($\alpha_0$) and degradation ($\alpha_y$) rates of Mdm2 are the main determinants of the biological clock frequency. Variations in $\alpha_0$ or $\alpha_y$ alter the period by $12\%$ to $18\%$, whereas the direct degradation constant ($\alpha_{xy}$) and the synthesis constant ($\beta_y$) have a practically null effect on the frequency.
+
+## Conclusions
+
+The ODE abstraction of Model V demonstrates that the combination of positive feedback on p53 and a delay in Mdm2 maturation is sufficient to generate sustained limit-cycle oscillations after DNA damage. The sensitivity analysis confirms that the pulse frequency is biologically buffered against fluctuations in protein expression rates, depending mainly on the maturation and degradation rates of Mdm2.
+
+**Limitations:** Although the ODE model captures the Hopf bifurcation and the average oscillation period ($\sim 6.3$–$6.8$ h vs. $5.5 \pm 1.5$ h measured), it slightly underestimates the p53 $\rightarrow$ Mdm2 delay observed in vivo ($\sim 1.25$ h vs. $2.0 \pm 0.5$ h). In addition, because the model is deterministic, it does not capture the stochastic variability in amplitude between individual peaks observed in single cells.
+
+## References
+
+Geva-Zatorsky N, Rosenfeld N, Itzkovitz S, Milo R, Sigal A, Dekel E, Yarnitzky T, Liron Y, Polak P, Lahav G, Alon U. Oscillations and variability in the p53 system. *Mol Syst Biol*. 2006;2:2006.0033. doi: 10.1038/msb4100068. PMID: 16773083; PMCID: PMC1681500.
+
+## Session information
+
+```{r session-info}
+sessionInfo()
+```

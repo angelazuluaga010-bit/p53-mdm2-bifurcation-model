@@ -1,0 +1,14 @@
+﻿name: p53-mdm2-bifurcation
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - r-base=4.3
+  - r-desolve
+  - r-ggplot2
+  - r-tidyr
+  - r-dplyr
+  - r-gridextra
+  - r-rmarkdown
+  - r-knitr
+  - pandoc
