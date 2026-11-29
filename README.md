@@ -2,7 +2,7 @@
 
 Continuous ordinary differential equation (ODE) model exploring regulatory dynamics and the Hopf bifurcation regime in the p53–Mdm2 network.
 
-
+- **Interactive report / web:** https://angelazuluaga010-bit.github.io/p53-mdm2-bifurcation-model/
 - **Repository:** https://github.com/angelazuluaga010-bit/p53-mdm2-bifurcation-model
 
 ## Repository Structure
